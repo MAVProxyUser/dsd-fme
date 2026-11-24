@@ -211,6 +211,24 @@ The analysis successfully predicted future C-MI values:
 
 This validates our LFSR model and confirms the vulnerability can be exploited for real-time decryption.
 
+## Real-Time Feasibility
+
+A common objection is that exploiting these weaknesses is too CPU-intensive to do anywhere near real time. Measurement shows the opposite.
+
+**Decryption is a per-frame XOR.** Once a key or keystream is recovered, decrypting a call costs almost nothing. Timed on a single core (Apple M4 Max, pure Python; the DMR voice budget is 360 ms per superframe of 18 voice frames):
+
+| Operation (per 360 ms superframe) | Cost | vs. real-time budget |
+|---|---|---|
+| AES-128 / AES-256 keystream + XOR + MI step | ~94 µs | ~3,800x faster than real time |
+| RC4 keystream + XOR + MI step | ~104 µs | ~3,400x faster |
+| XOR only (keystream/mask already held) | ~64 µs | ~5,600x faster |
+
+**40-bit RC4 key recovery was minutes, not hours.** Using a known-plaintext oracle (silence / call-start frames), a brute force over the 2^32 block containing the real key searched 4.29 billion candidates in 270 s (~4.5 minutes) on one laptop and returned exactly one survivor - the key. The full 2^40 space is ~19 h single-threaded worst case (~9.5 h average), and the search is embarrassingly parallel, so GPUs or multiple cores reduce even that to minutes.
+
+**AES key recovery is never attempted.** The AES weakness is passive: the repeating MI causes keystream reuse, exploited by lookup, with no per-call computation.
+
+Conclusion: "too CPU-intensive for real time" is false. Decryption runs thousands of times faster than real time, AES exploitation is passive, and even the one-time RC4 key search completed in minutes on commodity hardware.
+
 ## Building
 
 ```bash
