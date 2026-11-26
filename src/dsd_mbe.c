@@ -889,6 +889,13 @@ processMbeFrame (dsd_opts * opts, dsd_state * state, char imbe_fr[8][23], char a
 
       }
 
+      /* research dump: append the 49-bit AMBE frame AFTER any decryption, when DSD_DUMP_PLAIN is set.
+         With a key -> plaintext frames; without -> ciphertext (cipher branches skipped). Same bit
+         representation either way, so K = C xor P aligns exactly. One line of 49 '0'/'1' per frame. */
+      { const char *dp = getenv("DSD_DUMP_PLAIN");
+        if (dp) { FILE *df = fopen(dp, "ab");
+          if (df) { int di; for (di = 0; di < 49; di++) fputc('0' + (ambe_d[di] & 1), df); fputc('\n', df); fclose(df); } } }
+
       mbe_processAmbe2450Dataf (state->audio_out_temp_buf, &state->errs, &state->errs2, state->err_str,
         ambe_d, state->cur_mp, state->prev_mp, state->prev_mp_enhanced, opts->uvquality);
 
