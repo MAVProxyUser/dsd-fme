@@ -58,8 +58,19 @@
 
 #include "p25p1_heuristics.h"
 
-//OSS support
+//OSS support (Linux only; macOS has no sys/soundcard.h)
+#ifndef __APPLE__
 #include <sys/soundcard.h>
+#else
+/* macOS: the OSS /dev/dsp audio path is never used; define its ioctl constants as
+   no-ops so dsd_audio.c compiles. These code paths are unreachable here. */
+#define SNDCTL_DSP_RESET    0
+#define SNDCTL_DSP_SPEED    0
+#define SNDCTL_DSP_STEREO   0
+#define SNDCTL_DSP_SETFMT   0
+#define SNDCTL_DSP_CHANNELS 0
+#define AFMT_S16_LE         0
+#endif
 
 #include <pulse/pulseaudio.h> //PULSE AUDIO
 #include <pulse/simple.h>     //PULSE AUDIO
