@@ -229,6 +229,57 @@ A common objection is that exploiting these weaknesses is too CPU-intensive to d
 
 Conclusion: "too CPU-intensive for real time" is false. Decryption runs thousands of times faster than real time, AES exploitation is passive, and even the one-time RC4 key search completed in minutes on commodity hardware.
 
+## Affected Algorithms
+
+The over-the-air ALGOID selects the cipher. The two failure modes - the repeating IV (MI) versus a cipher's own intrinsic weakness - affect them differently:
+
+| Mode / ALGOID | Uses the MI as IV? | Hit by the repeating-IV flaw? | Its own weakness (IV-independent) |
+|---|---|---|---|
+| AES-128 (0x24) | Yes | **Yes - and it is the only flaw** | None (AES unbroken; no key recovered) |
+| AES-256 (0x25) | Yes | **Yes - its only flaw** | None |
+| ARC4-40 / "EP" (0x21) | Yes | Yes, reuse applies | Fatal on its own: 40-bit key brute-forced from one call |
+| DES (listed ALGOID; not confirmed implemented) | Yes | Yes, would apply | Fatal on its own: 56-bit key, brute-forceable regardless of IV |
+| Static "basic" (scramble register; not an ALGOID) | No IV by design | n/a - the degenerate extreme (one fixed mask) | 16-bit scramble, no IV |
+| "Custom" (fixed 49-bit mask; not an ALGOID) | No MI by design | n/a - fixed mask = total reuse | mask derived from 4 key bytes; recovering it reveals the key |
+
+Key points:
+- **AES-128/256 are undermined purely by the IV.** Give them a proper random IV and they are secure; the repeating MI is their entire vulnerability.
+- **ARC4-40 and DES fall on their own short key** regardless of the IV. The weak IV does not shrink the key space (same ~2^40 / ~2^55 search against a known MI), but it makes the known-plaintext crib cheaper and more reliable, lets precomputation be reused across the small MI set, and makes the payoff total: one recovered key decrypts all past and future traffic under it.
+- **Static and Custom have no IV at all** - a design weakness, and the worst case.
+
+## Cleartext Recovery Beyond Silence
+
+A common belief is that these attacks only work because of silence frames, so a radio that does not send them is safe. That is false. Only the 49 vocoder bits per frame are encrypted; any predictable bit yields the matching keystream bit (C = P XOR K). Measured known-plaintext sources, ranked by keystream information per 49-bit frame:
+
+| Source | Info/frame | Availability |
+|---|---|---|
+| Call-start frames (first 60 ms of every call) | ~45 | every call, known position |
+| Tone/DTMF frame, tone identified | ~37 | when tones are sent |
+| Tone/DTMF frame, tone unknown | ~18 | when tones are sent |
+| Silence crib on a no-MI radio | 14 (covers every frame) | once |
+| Silence frames (fixed bits) | ~12 | where silence frames exist |
+| Quiet-voice frames | ~8 | pauses |
+| Call-end tail | ~7 | every call, known position |
+| Repeated phrase | ~5 | if content repeats |
+| Per-bit bias (blind majority) | ~5 | every frame |
+
+Call-start and tone frames are far stronger per frame than silence and use no silence at all. This was confirmed by comparing two radios on identical clear audio:
+
+| Radio | Frames | Silence frames | Per-bit blind leak |
+|---|---|---|---|
+| Silence-heavy radio | 1044 | 593 (57%) | 4.8 bits/frame |
+| No-silence radio | 792 | **0 (0%)** | **1.7 bits/frame** |
+
+The no-silence radio sends zero silence-code frames - a genuinely better design choice - yet still leaks ~1.7 keystream bits from every frame (~1,300 bits over an 800-frame call), plus whatever call-start/tone/repeat cribs apply. **"No silence frames" is not safety.** The real precondition is IV (MI) reuse, not the presence of silence. Each source above is backed by an asserting unit test.
+
+Encrypted data (SMS/GPS/LRRP) is not separately measured here from live traffic, but the SoC documentation states data uses the same enhanced encryption as voice, and DMR layer-2 addresses travel in the clear - so a data block whose header repeats those addresses plus fixed protocol fields is known plaintext by the same rule.
+
+## Vendor Confirmation
+
+The reverse-engineered scheme matches the SoC vendor's own documentation (the HR-C7000 baseband user guide used by this radio family). The guide documents enhanced voice/data encryption keyed by an algorithm ID (ARC4/AES/DES), a key index, and an initial vector transmitted in the clear - exactly the model here. Critically, the guide specifies the IV's format, transport and per-superframe update but **never requires the IV to be random or unique**, and gives no reference RNG and no warning about IV reuse. So the weak-IV behavior is an implementation choice left to each firmware, not something the hardware forces.
+
+A second, unrelated firmware built on the same SoC was found to contain the identical weak PRNG (an unseeded linear congruential `rand()` seeded to 1, deterministic from power-on) - but it uses that generator only for protocol backoff timing, not to derive the IV. So the weak primitive is systemic to the firmware family, and it becomes the encryption vulnerability only when a firmware wires that generator into the IV.
+
 ## Building
 
 ```bash
@@ -253,6 +304,35 @@ python3 comprehensive_dmr_analysis.py
 # View specific database
 sqlite3 dmr_capture_20250517_013614.db ".tables"
 ```
+
+## Decoder Instrumentation (dsd-fme integration)
+
+The capture and known-plaintext data above is produced by research hooks added to the
+dsd-fme decoder in this fork. These are decoder-side changes and live here (not in the
+standalone key-finder repo):
+
+- **SQLite logging (`-Z`, `src/db_logger.c`).** Writes H-MI/C-MI correlations and raw
+  49-bit AMBE voice frames to a per-session SQLite database for offline analysis (see
+  the Usage section above).
+- **Plaintext/ciphertext frame dump (`DSD_DUMP_PLAIN`, `src/dsd_mbe.c`).** When the
+  environment variable `DSD_DUMP_PLAIN` is set to a filename, each 49-bit AMBE frame is
+  appended (one line of 49 `0`/`1` characters) *after* any decryption step. Run with a
+  key to capture plaintext; run without a key (the cipher branches are skipped) to
+  capture ciphertext. The bit representation is identical either way, so the per-frame
+  keystream recovers exactly as `K = C XOR P`.
+
+  ```bash
+  DSD_DUMP_PLAIN=plain.bits  ./dsd-fme -i capture.wav -fs   # with key -> plaintext
+  DSD_DUMP_PLAIN=cipher.bits ./dsd-fme -i capture.wav -fs   # no key   -> ciphertext
+  ```
+
+- **macOS build support (`include/dsd.h`, `include/sqlite_logger.h`).** The Linux-only
+  OSS `<sys/soundcard.h>` include is guarded out on macOS and its ioctl constants
+  stubbed as no-ops (the `/dev/dsp` path is never reached on this platform), and the
+  `sqlite_logger.h` header guard is closed, so the tree builds on macOS for analysis.
+- **Removed `src/db_logger_complete_frames.c`** from the build (superseded by
+  `db_logger.c`); the source is parked at the repo root as
+  `db_logger_complete_frames.c.unused` for reference.
 
 ## Hardware Setup
 
