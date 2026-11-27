@@ -247,6 +247,37 @@ Key points:
 - **ARC4-40 and DES fall on their own short key** regardless of the IV. The weak IV does not shrink the key space (same ~2^40 / ~2^55 search against a known MI), but it makes the known-plaintext crib cheaper and more reliable, lets precomputation be reused across the small MI set, and makes the payoff total: one recovered key decrypts all past and future traffic under it.
 - **Static and Custom have no IV at all** - a design weakness, and the worst case.
 
+### Cipher Modes (why this is keystream reuse, not ECB)
+
+A natural objection is that AES/DES are block ciphers, so this must be ECB and the
+"two-time pad" framing is wrong. It is not ECB. Over the air the voice ciphers all run
+in **keystream modes** and are XOR-combined with the 49-bit vocoder bits:
+
+| ALGOID / cipher | Mode | How it is applied |
+|---|---|---|
+| AES-128/256 (0x24/0x25) | **OFB** (output feedback) | MI loaded as the IV; AES generates a keystream; keystream XOR payload |
+| DES / TDEA | keystream output | MI-seeded keystream; XOR payload |
+| ARC4-40 / "EP" (0x21) | RC4 stream | keystream XOR payload |
+
+Evidence in the dsd-fme decoder: `aes_ofb_keystream_output()` (`src/crypt-aes.c`) loads
+the MI into the OFB input register and returns an AES keystream, which the voice path XORs
+with the payload (`src/dsd_mbe.c`). DES/TDEA use `des_multi_keystream_output()` /
+`tdea_multi_keystream_output()`, and ARC4 uses `rc4_voice_decrypt()` (straight XOR). The
+bundled tiny-AES library exposes `AES_ECB_encrypt`/`AES_ECB_decrypt`, but **no decode path
+calls them.**
+
+Two consequences:
+- **OFB/CTR/stream modes take an IV and emit a keystream.** Reusing the IV reuses the
+  keystream, so two frames under the same (key, IV) form a classic two-time pad:
+  `C1 XOR C2 = P1 XOR P2`. That is precisely the flaw exploited here - and it is an IV
+  problem, not a block-cipher-strength problem, which is why a proper random IV fixes AES.
+- **A 49-bit voice frame cannot be ECB-encrypted cleanly.** ECB operates on whole
+  64/128-bit blocks and needs padding; keystream modes XOR against any bit length. The
+  frame granularity itself rules out ECB for voice.
+
+(ECB *could* appear on a data path - SMS/GPS/LRRP - which is not measured here; this
+section is about the voice crypto.)
+
 ## Cleartext Recovery Beyond Silence
 
 A common belief is that these attacks only work because of silence frames, so a radio that does not send them is safe. That is false. Only the 49 vocoder bits per frame are encrypted; any predictable bit yields the matching keystream bit (C = P XOR K). Measured known-plaintext sources, ranked by keystream information per 49-bit frame:
