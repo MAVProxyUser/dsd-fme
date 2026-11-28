@@ -247,36 +247,44 @@ Key points:
 - **ARC4-40 and DES fall on their own short key** regardless of the IV. The weak IV does not shrink the key space (same ~2^40 / ~2^55 search against a known MI), but it makes the known-plaintext crib cheaper and more reliable, lets precomputation be reused across the small MI set, and makes the payoff total: one recovered key decrypts all past and future traffic under it.
 - **Static and Custom have no IV at all** - a design weakness, and the worst case.
 
-### Cipher Modes (why this is keystream reuse, not ECB)
+### Cipher Modes - what this research covers (keystream), and what it does not (ECB)
 
-A natural objection is that AES/DES are block ciphers, so this must be ECB and the
-"two-time pad" framing is wrong. It is not ECB. Over the air the voice ciphers all run
-in **keystream modes** and are XOR-combined with the 49-bit vocoder bits:
+AES and DES are block ciphers, so a fair question is whether this is ECB and the
+"two-time pad" framing is wrong. The answer depends on the mode, and in DMR the AES mode
+**branches on whether a Message Indicator (MI / IV) is present**:
+
+- **MI present (`mi != 0`) -> OFB (keystream).** AES runs in output-feedback: the MI is
+  the IV, AES produces a keystream, and that keystream is XOR-ed with the payload. A
+  *fixed or repeating* MI then reuses the keystream - a classic two-time pad
+  (`C1 XOR C2 = P1 XOR P2`). **This is the case this research measures.**
+- **No MI (`mi == 0`) -> ECB.** With no IV, AES runs per block in ECB ("CCR without an
+  IV" in the dsd-fme source). ECB has its own, *different* weaknesses (deterministic,
+  no diffusion, identical plaintext blocks -> identical ciphertext) - it is **not** an
+  IV-reuse / two-time-pad problem, and this research does not analyze it.
+
+The ciphers this research actually exercised are all keystream-mode, XOR-ed with the
+49-bit vocoder bits:
 
 | ALGOID / cipher | Mode | How it is applied |
 |---|---|---|
-| AES-128/256 (0x24/0x25) | **OFB** (output feedback) | MI loaded as the IV; AES generates a keystream; keystream XOR payload |
+| AES-128/256 (0x24/0x25), MI present | **OFB** | MI as IV; AES keystream; keystream XOR payload |
 | DES / TDEA | keystream output | MI-seeded keystream; XOR payload |
 | ARC4-40 / "EP" (0x21) | RC4 stream | keystream XOR payload |
 
-Evidence in the dsd-fme decoder: `aes_ofb_keystream_output()` (`src/crypt-aes.c`) loads
-the MI into the OFB input register and returns an AES keystream, which the voice path XORs
-with the payload (`src/dsd_mbe.c`). DES/TDEA use `des_multi_keystream_output()` /
-`tdea_multi_keystream_output()`, and ARC4 uses `rc4_voice_decrypt()` (straight XOR). The
-bundled tiny-AES library exposes `AES_ECB_encrypt`/`AES_ECB_decrypt`, but **no decode path
-calls them.**
+Evidence in the dsd-fme decoder: `aes_ofb_keystream_output()` loads the MI into the OFB
+input register and returns an AES keystream, which the voice path XORs with the payload;
+DES/TDEA use `des_multi_keystream_output()` / `tdea_multi_keystream_output()`; ARC4 uses
+`rc4_voice_decrypt()` (straight XOR). A 49-bit *voice* frame also cannot be ECB-encrypted
+cleanly (ECB needs whole 64/128-bit blocks), which is why voice uses keystream modes;
+ECB appears on the byte-aligned *data/PDU* path and in the no-MI case above.
 
-Two consequences:
-- **OFB/CTR/stream modes take an IV and emit a keystream.** Reusing the IV reuses the
-  keystream, so two frames under the same (key, IV) form a classic two-time pad:
-  `C1 XOR C2 = P1 XOR P2`. That is precisely the flaw exploited here - and it is an IV
-  problem, not a block-cipher-strength problem, which is why a proper random IV fixes AES.
-- **A 49-bit voice frame cannot be ECB-encrypted cleanly.** ECB operates on whole
-  64/128-bit blocks and needs padding; keystream modes XOR against any bit length. The
-  frame granularity itself rules out ECB for voice.
-
-(ECB *could* appear on a data path - SMS/GPS/LRRP - which is not measured here; this
-section is about the voice crypto.)
+**Out of scope: vendor "Advanced Privacy" (AES-ECB).** Several radios add a proprietary
+AP layer - **TYT PC4, Baofeng PC5, Retevis RC2** (current dsd-fme `-!` / `-+` / `-@`) -
+implemented as **AES in ECB** via `aes_ecb_bytewise_payload_crypt()` (called from
+`dmr_block.c`). These are genuine block-cipher-in-ECB schemes, a separate problem from
+the MI/IV-reuse flaw above, and this research did not test them. The standalone tooling
+and this analysis were built on an earlier dsd-fme snapshot that predates the AP/ECB
+support, so those paths are not present in the companion decoder tree here.
 
 ## Cleartext Recovery Beyond Silence
 
