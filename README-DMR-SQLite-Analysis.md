@@ -286,6 +286,33 @@ the MI/IV-reuse flaw above, and this research did not test them. The standalone 
 and this analysis were built on an earlier dsd-fme snapshot that predates the AP/ECB
 support, so those paths are not present in the companion decoder tree here.
 
+### Worked example: the "crack PC4, win 1 bitcoin" challenge
+
+A long-running bounty - a ~3,000-frame `.amb` DMR voice capture dated 2015, "crack this
+PC4 cipher and win 1 bitcoin, all the information is in the conversation" - is a clean
+illustration of the boundary above, and of why it has gone unclaimed for ~10 years.
+
+PC4 is TYT "Advanced Privacy," i.e. **AES in ECB** - the out-of-scope mode, not the
+keystream/OFB case this research breaks. The capture even carries ECB's signature in the
+clear: of its 3,003 encrypted vocoder frames, **963 are byte-for-byte duplicates of
+another frame** (one repeats 27x, others 15-22x). Deterministic, IV-less encryption maps
+identical plaintext (silence, held tones) to identical ciphertext - that is the ECB
+fingerprint, and it confirms there is no MI / IV in play.
+
+That same fingerprint is also the limit of what you get for free. It leaks the *shape* of
+the call (where silence sits, where frames repeat) but **not the plaintext** - pattern is
+not content. With no IV there is no keystream to reuse and no two-time pad to cancel, so
+none of the attacks in this document apply. Recovering the audio requires the AES key
+itself (AES-128/256; brute force is 2^128 at best, i.e. infeasible), and ECB offers no
+shortcut to it.
+
+So the only realistic path to this bounty is **not a cipher break** but an implementation
+weakness - a weak, default, or short key derivation in the radio firmware, or a leaked
+key - which is a very different claim from "DMR enhanced encryption is broken." The
+challenge standing unclaimed is consistent with this research rather than a counterexample
+to it: the IV-reuse flaw that makes RC4-40 and AES-OFB fall is exactly the flaw AES-ECB
+does not have.
+
 ## Cleartext Recovery Beyond Silence
 
 A common belief is that these attacks only work because of silence frames, so a radio that does not send them is safe. That is false. Only the 49 vocoder bits per frame are encrypted; any predictable bit yields the matching keystream bit (C = P XOR K). Measured known-plaintext sources, ranked by keystream information per 49-bit frame:
